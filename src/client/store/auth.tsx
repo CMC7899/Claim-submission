@@ -14,10 +14,13 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | null>(null)
 
+// Default API key (can be overridden in Settings)
+const DEFAULT_API_KEY = 'AIzaSyBuQ4kH0-In6n12xUKvJkk5oawY2ocIo4w'
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
-  const [apiKey, setApiKeyState] = useState('')
+  const [apiKey, setApiKeyState] = useState(DEFAULT_API_KEY)
 
   useEffect(() => {
     // Restore session
@@ -28,9 +31,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(JSON.parse(userData))
       } catch {}
     }
-    // Load API key
-    settingsDB.getApiKey().then(key => {
-      if (key) setApiKeyState(key)
+    // Load API key – seed default if none saved yet
+    settingsDB.getApiKey().then(async key => {
+      if (key) {
+        setApiKeyState(key)
+      } else {
+        // First run: persist the default key so Settings shows it pre-filled
+        await settingsDB.setApiKey(DEFAULT_API_KEY)
+        setApiKeyState(DEFAULT_API_KEY)
+      }
     }).catch(() => {})
     setLoading(false)
   }, [])

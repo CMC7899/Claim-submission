@@ -8,7 +8,9 @@ interface SettingsPanelProps {
 
 export default function SettingsPanel({ onLogout }: SettingsPanelProps) {
   const { user, apiKey, setApiKey } = useAuth()
-  const [keyInput, setKeyInput] = useState(apiKey)
+  // Sync keyInput whenever apiKey changes (e.g. after IndexedDB loads)
+  const [keyInput, setKeyInput] = React.useState(apiKey)
+  React.useEffect(() => { setKeyInput(apiKey) }, [apiKey])
   const [showKey, setShowKey] = useState(false)
   const [saving, setSaving] = useState(false)
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null)

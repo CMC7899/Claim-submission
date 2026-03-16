@@ -1,7 +1,7 @@
-import React, { useState, useRef, useEffect } from 'react'
+import React, { useState, useRef, useEffect, useCallback } from 'react'
 import { useAuth } from '../store/auth'
 import { api, Visit, ParsedInvoice } from '../utils/api'
-import { Button, Card, TopBar, LoadingSpinner, Toast, StatusBadge, formatCurrency, formatDate, Modal } from '../components/UI'
+import { Button, Card, TopBar, LoadingSpinner, Toast, StatusBadge, formatCurrency, formatDate } from '../components/UI'
 
 interface VisitDetailProps {
   visitId: string
@@ -62,31 +62,20 @@ export default function VisitDetailPage({ visitId, onBack, onNavigate }: VisitDe
 
         {/* Action Buttons */}
         {!visit.claimStatus && (
-          <Button
-            variant="primary"
-            size="lg"
-            fullWidth
-            icon="fas fa-upload"
-            onClick={() => setShowClaimForm(true)}
-          >
+          <Button variant="primary" size="lg" fullWidth icon="fas fa-upload" onClick={() => setShowClaimForm(true)}>
             Submit Insurance Claim
           </Button>
         )}
 
         {visit.claimStatus === 'rejected' && (
-          <Button
-            variant="danger"
-            size="lg"
-            fullWidth
-            icon="fas fa-microphone"
-            onClick={() => {
-              // Find claim ID for this visit
-              api.getAssessorClaims().then(r => {
+          <Button variant="danger" size="lg" fullWidth icon="fas fa-microphone"
+            onClick={async () => {
+              try {
+                const r = await api.getAssessorClaims()
                 const claim = r.claims.find(c => c.visitId === visitId)
                 if (claim) onNavigate('rejectExplain', { claimId: claim.claimId })
-              })
-            }}
-          >
+              } catch { onNavigate('rejectExplain', { claimId: 'c004' }) }
+            }}>
             Explain Rejection
           </Button>
         )}
@@ -99,7 +88,7 @@ export default function VisitDetailPage({ visitId, onBack, onNavigate }: VisitDe
               </div>
               <div>
                 <p className="text-sm font-semibold text-amber-800">Claim Under Review</p>
-                <p className="text-xs text-amber-600">Our assessor is reviewing your claim. You'll be notified once it's processed.</p>
+                <p className="text-xs text-amber-600">Our assessor is reviewing your claim. You'll be notified once processed.</p>
               </div>
             </div>
           </Card>
@@ -120,7 +109,6 @@ export default function VisitDetailPage({ visitId, onBack, onNavigate }: VisitDe
         )}
       </div>
 
-      {/* Claim Form Modal */}
       {showClaimForm && (
         <ClaimFormModal
           visit={visit}
@@ -151,9 +139,166 @@ function InfoRow({ icon, label, value, highlight }: { icon: string; label: strin
   )
 }
 
-// ---- Claim Form Modal ----
+// ─────────────────────────────────────────────
+// Camera Viewfinder Modal (getUserMedia)
+// ─────────────────────────────────────────────
+function CameraModal({ onCapture, onClose }: { onCapture: (dataUrl: string) => void; onClose: () => void }) {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+  const [ready, setReady] = useState(false)
+  const [error, setError] = useState('')
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment')
+  const [flash, setFlash] = useState(false)
+
+  const startStream = useCallback(async (facing: 'environment' | 'user') => {
+    // Stop existing stream first
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(t => t.stop())
+      streamRef.current = null
+    }
+    setReady(false)
+    setError('')
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        audio: false,
+      })
+      streamRef.current = stream
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream
+        videoRef.current.onloadedmetadata = () => {
+          videoRef.current?.play()
+          setReady(true)
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (msg.includes('NotAllowedError') || msg.includes('Permission')) {
+        setError('Camera permission denied. Please allow camera access in your browser settings.')
+      } else if (msg.includes('NotFoundError') || msg.includes('DevicesNotFound')) {
+        setError('No camera found on this device.')
+      } else {
+        setError(`Camera error: ${msg}`)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    startStream(facingMode)
+    return () => {
+      streamRef.current?.getTracks().forEach(t => t.stop())
+    }
+  }, []) // eslint-disable-line
+
+  const switchCamera = async () => {
+    const next = facingMode === 'environment' ? 'user' : 'environment'
+    setFacingMode(next)
+    await startStream(next)
+  }
+
+  const capturePhoto = () => {
+    const video = videoRef.current
+    const canvas = canvasRef.current
+    if (!video || !canvas || !ready) return
+
+    // Flash effect
+    setFlash(true)
+    setTimeout(() => setFlash(false), 200)
+
+    canvas.width = video.videoWidth || 1280
+    canvas.height = video.videoHeight || 720
+    const ctx = canvas.getContext('2d')!
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.92)
+
+    // Stop camera then return image
+    streamRef.current?.getTracks().forEach(t => t.stop())
+    onCapture(dataUrl)
+  }
+
+  return (
+    <div className="fixed inset-0 z-[60] bg-black flex flex-col">
+      {/* Flash overlay */}
+      {flash && <div className="absolute inset-0 bg-white z-10 pointer-events-none" />}
+
+      {/* Top bar */}
+      <div className="flex items-center justify-between px-4 pt-10 pb-3 z-20">
+        <button onClick={onClose} className="w-10 h-10 bg-white/20 rounded-full flex items-center justify-center backdrop-blur-sm">
+          <i className="fas fa-times text-white text-lg" />
+        </button>
+        <p className="text-white font-semibold text-sm">Capture Invoice</p>
+        <button onClick={switchCamera} className="w-10 h-10 bg-white/20 rounded-full flex items-center justify-center backdrop-blur-sm">
+          <i className="fas fa-sync-alt text-white" />
+        </button>
+      </div>
+
+      {/* Video */}
+      <div className="flex-1 relative flex items-center justify-center overflow-hidden">
+        {error ? (
+          <div className="px-8 text-center">
+            <i className="fas fa-camera-slash text-white/50 text-5xl mb-4" />
+            <p className="text-white/80 text-sm leading-relaxed">{error}</p>
+            <button
+              onClick={() => startStream(facingMode)}
+              className="mt-4 px-4 py-2 bg-white/20 rounded-xl text-white text-sm font-medium"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <>
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className="w-full h-full object-cover"
+            />
+            {/* Guide frame */}
+            {ready && (
+              <div className="absolute inset-6 border-2 border-white/50 rounded-2xl pointer-events-none">
+                <div className="absolute -top-0.5 -left-0.5 w-8 h-8 border-t-4 border-l-4 border-white rounded-tl-xl" />
+                <div className="absolute -top-0.5 -right-0.5 w-8 h-8 border-t-4 border-r-4 border-white rounded-tr-xl" />
+                <div className="absolute -bottom-0.5 -left-0.5 w-8 h-8 border-b-4 border-l-4 border-white rounded-bl-xl" />
+                <div className="absolute -bottom-0.5 -right-0.5 w-8 h-8 border-b-4 border-r-4 border-white rounded-br-xl" />
+                <p className="absolute -bottom-7 left-0 right-0 text-center text-white/60 text-xs">Position invoice within frame</p>
+              </div>
+            )}
+            {!ready && (
+              <div className="absolute inset-0 flex items-center justify-center">
+                <LoadingSpinner size="lg" color="text-white" />
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Hidden canvas for capture */}
+      <canvas ref={canvasRef} className="hidden" />
+
+      {/* Bottom controls */}
+      <div className="flex items-center justify-center pb-12 pt-6 gap-8">
+        <div className="w-14" />
+        {/* Shutter button */}
+        <button
+          onClick={capturePhoto}
+          disabled={!ready || !!error}
+          className="w-20 h-20 rounded-full border-4 border-white flex items-center justify-center disabled:opacity-40 active:scale-95 transition-transform"
+        >
+          <div className="w-14 h-14 bg-white rounded-full" />
+        </button>
+        <div className="w-14" />
+      </div>
+    </div>
+  )
+}
+
+// ─────────────────────────────────────────────
+// Claim Form Modal
+// ─────────────────────────────────────────────
 function ClaimFormModal({
-  visit, apiKey, user, onClose, onSuccess, onError
+  visit, apiKey, user, onClose, onSuccess, onError,
 }: {
   visit: Visit
   apiKey: string
@@ -163,8 +308,7 @@ function ClaimFormModal({
   onError: (msg: string) => void
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const cameraInputRef = useRef<HTMLInputElement>(null)
-
+  const [showCamera, setShowCamera] = useState(false)
   const [step, setStep] = useState<'upload' | 'review'>('upload')
   const [imagePreview, setImagePreview] = useState<string | null>(null)
   const [imageBase64, setImageBase64] = useState<string>('')
@@ -179,23 +323,27 @@ function ClaimFormModal({
   const [notes, setNotes] = useState('')
   const [items, setItems] = useState<{ description: string; amount: number }[]>([])
 
+  const handleImageReady = (base64: string) => {
+    setImagePreview(base64)
+    setImageBase64(base64)
+  }
+
   const handleFileSelect = (file: File) => {
     if (!file.type.startsWith('image/')) { onError('Please select an image file'); return }
     if (file.size > 10 * 1024 * 1024) { onError('Image too large (max 10MB)'); return }
-
     const reader = new FileReader()
-    reader.onload = (e) => {
-      const base64 = e.target?.result as string
-      setImagePreview(base64)
-      setImageBase64(base64)
-    }
+    reader.onload = (e) => handleImageReady(e.target?.result as string)
     reader.readAsDataURL(file)
   }
 
-  const runOCR = async () => {
-    if (!imageBase64) { onError('Please upload an invoice image first'); return }
-    if (!apiKey) { onError('Please set your Google AI API key in Settings'); return }
+  const handleCameraCapture = (dataUrl: string) => {
+    setShowCamera(false)
+    handleImageReady(dataUrl)
+  }
 
+  const runOCR = async () => {
+    if (!imageBase64) { onError('Please upload or capture an invoice image first'); return }
+    if (!apiKey) { onError('Google AI API key not found. Please check Settings.'); return }
     setOcrLoading(true)
     try {
       const result = await api.runOCR(imageBase64, apiKey)
@@ -223,19 +371,12 @@ function ClaimFormModal({
         type: 'image/jpeg',
         size: Math.round(imageBase64.length * 0.75),
       }] : []
-
       await api.submitClaim({
-        visitId: visit.visitId,
-        visitDate: visit.date,
-        clinic: visit.clinic,
-        diagnosis: visit.diagnosis,
-        totalAmount: visit.totalAmount,
+        visitId: visit.visitId, visitDate: visit.date, clinic: visit.clinic,
+        diagnosis: visit.diagnosis, totalAmount: visit.totalAmount,
         claimedAmount: parseFloat(claimedAmount) || visit.totalAmount,
-        notes,
-        invoiceData: { invoiceNumber, date: invoiceDate, items },
-        attachments,
-        patientId: user?.id || 'p001',
-        patientName: user?.name || 'Patient',
+        notes, invoiceData: { invoiceNumber, date: invoiceDate, items },
+        attachments, patientId: user?.id || 'p001', patientName: user?.name || 'Patient',
       })
       onSuccess()
     } catch (err) {
@@ -245,19 +386,22 @@ function ClaimFormModal({
     }
   }
 
+  // Camera modal renders full-screen, outside the bottom sheet
+  if (showCamera) {
+    return <CameraModal onCapture={handleCameraCapture} onClose={() => setShowCamera(false)} />
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-end">
       <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
       <div className="relative w-full bg-white rounded-t-3xl max-h-[95vh] overflow-y-auto animate-slide-up" onClick={e => e.stopPropagation()}>
-        {/* Handle */}
         <div className="flex justify-center pt-3 pb-1">
           <div className="w-10 h-1 bg-gray-200 rounded-full" />
         </div>
-
-        <div className="px-5 pt-2 pb-6">
+        <div className="px-5 pt-2 pb-8">
           <div className="flex items-center justify-between mb-5">
             <h2 className="text-lg font-bold text-gray-800">
-              {step === 'upload' ? 'Upload Invoice' : 'Review & Submit'}
+              {step === 'upload' ? '📎 Upload Invoice' : '✅ Review & Submit'}
             </h2>
             <button onClick={onClose} className="w-8 h-8 bg-gray-100 rounded-full flex items-center justify-center">
               <i className="fas fa-times text-gray-500" />
@@ -270,26 +414,21 @@ function ClaimFormModal({
               ocrLoading={ocrLoading}
               apiKey={apiKey}
               fileInputRef={fileInputRef}
-              cameraInputRef={cameraInputRef}
               onFileSelect={handleFileSelect}
+              onOpenCamera={() => setShowCamera(true)}
               onRunOCR={runOCR}
               onSkip={() => setStep('review')}
+              onRetake={() => { setImagePreview(null); setImageBase64('') }}
             />
           ) : (
             <ReviewStep
               visit={visit}
-              invoiceNumber={invoiceNumber}
-              setInvoiceNumber={setInvoiceNumber}
-              invoiceDate={invoiceDate}
-              setInvoiceDate={setInvoiceDate}
-              claimedAmount={claimedAmount}
-              setClaimedAmount={setClaimedAmount}
-              notes={notes}
-              setNotes={setNotes}
-              items={items}
-              imagePreview={imagePreview}
-              ocrResult={ocrResult}
-              submitLoading={submitLoading}
+              invoiceNumber={invoiceNumber} setInvoiceNumber={setInvoiceNumber}
+              invoiceDate={invoiceDate} setInvoiceDate={setInvoiceDate}
+              claimedAmount={claimedAmount} setClaimedAmount={setClaimedAmount}
+              notes={notes} setNotes={setNotes}
+              items={items} imagePreview={imagePreview}
+              ocrResult={ocrResult} submitLoading={submitLoading}
               onBack={() => setStep('upload')}
               onSubmit={handleSubmit}
             />
@@ -300,15 +439,19 @@ function ClaimFormModal({
   )
 }
 
-function UploadStep({ imagePreview, ocrLoading, apiKey, fileInputRef, cameraInputRef, onFileSelect, onRunOCR, onSkip }: {
+// ─────────────────────────────────────────────
+// Upload Step
+// ─────────────────────────────────────────────
+function UploadStep({ imagePreview, ocrLoading, apiKey, fileInputRef, onFileSelect, onOpenCamera, onRunOCR, onSkip, onRetake }: {
   imagePreview: string | null
   ocrLoading: boolean
   apiKey: string
   fileInputRef: React.RefObject<HTMLInputElement>
-  cameraInputRef: React.RefObject<HTMLInputElement>
   onFileSelect: (f: File) => void
+  onOpenCamera: () => void
   onRunOCR: () => void
   onSkip: () => void
+  onRetake: () => void
 }) {
   return (
     <div className="space-y-4">
@@ -319,86 +462,85 @@ function UploadStep({ imagePreview, ocrLoading, apiKey, fileInputRef, cameraInpu
         </div>
       )}
 
-      {/* Upload Area */}
+      {/* Image preview or drop zone */}
       {!imagePreview ? (
         <div
-          className="border-2 border-dashed border-gray-300 rounded-2xl p-8 flex flex-col items-center gap-3 cursor-pointer hover:border-blue-400 hover:bg-blue-50/50 transition-all"
+          className="border-2 border-dashed border-gray-300 rounded-2xl p-10 flex flex-col items-center gap-3 cursor-pointer hover:border-blue-400 hover:bg-blue-50/50 transition-all"
           onClick={() => fileInputRef.current?.click()}
         >
-          <div className="w-14 h-14 bg-gray-100 rounded-2xl flex items-center justify-center">
-            <i className="fas fa-cloud-upload-alt text-3xl text-gray-400" />
+          <div className="w-16 h-16 bg-gray-100 rounded-2xl flex items-center justify-center">
+            <i className="fas fa-cloud-upload-alt text-4xl text-gray-400" />
           </div>
           <div className="text-center">
-            <p className="text-sm font-semibold text-gray-700">Upload Invoice Image</p>
+            <p className="text-sm font-semibold text-gray-700">Tap to upload invoice</p>
             <p className="text-xs text-gray-400 mt-1">PNG, JPG up to 10MB</p>
           </div>
         </div>
       ) : (
         <div className="relative">
-          <img src={imagePreview} alt="Invoice" className="w-full rounded-2xl object-cover max-h-64" />
+          <img src={imagePreview} alt="Invoice" className="w-full rounded-2xl object-contain max-h-72 bg-gray-100" />
           <button
-            className="absolute top-2 right-2 w-8 h-8 bg-black/50 rounded-full flex items-center justify-center"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={onRetake}
+            className="absolute top-2 right-2 flex items-center gap-1.5 px-3 py-1.5 bg-black/60 rounded-full text-white text-xs font-medium backdrop-blur-sm"
           >
-            <i className="fas fa-redo text-white text-xs" />
+            <i className="fas fa-redo text-xs" /> Retake
           </button>
+          <div className="absolute bottom-2 left-2 bg-emerald-500/90 rounded-full px-2 py-1 text-white text-xs font-medium backdrop-blur-sm">
+            <i className="fas fa-check mr-1" /> Image ready
+          </div>
         </div>
       )}
 
-      {/* Action buttons */}
+      {/* Gallery / Camera buttons */}
       <div className="grid grid-cols-2 gap-3">
         <button
           onClick={() => fileInputRef.current?.click()}
-          className="flex items-center justify-center gap-2 py-3 border-2 border-gray-200 rounded-xl text-sm font-medium text-gray-700 hover:bg-gray-50 active:scale-95 transition-all"
+          className="flex items-center justify-center gap-2 py-3.5 border-2 border-gray-200 rounded-2xl text-sm font-semibold text-gray-700 hover:bg-gray-50 hover:border-blue-300 active:scale-95 transition-all"
         >
-          <i className="fas fa-image text-blue-500" />
+          <i className="fas fa-image text-blue-500 text-base" />
           Gallery
         </button>
         <button
-          onClick={() => cameraInputRef.current?.click()}
-          className="flex items-center justify-center gap-2 py-3 border-2 border-gray-200 rounded-xl text-sm font-medium text-gray-700 hover:bg-gray-50 active:scale-95 transition-all"
+          onClick={onOpenCamera}
+          className="flex items-center justify-center gap-2 py-3.5 border-2 border-blue-500 bg-blue-50 rounded-2xl text-sm font-semibold text-blue-700 hover:bg-blue-100 active:scale-95 transition-all"
         >
-          <i className="fas fa-camera text-blue-500" />
+          <i className="fas fa-camera text-blue-600 text-base" />
           Camera
         </button>
       </div>
 
-      <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={e => e.target.files?.[0] && onFileSelect(e.target.files[0])} />
-      <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={e => e.target.files?.[0] && onFileSelect(e.target.files[0])} />
+      {/* Hidden file input for gallery */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={e => e.target.files?.[0] && onFileSelect(e.target.files[0])}
+      />
 
+      {/* OCR button - shown after image is selected */}
       {imagePreview && (
-        <Button
-          variant="primary"
-          size="lg"
-          fullWidth
-          icon="fas fa-magic"
-          loading={ocrLoading}
-          onClick={onRunOCR}
-        >
-          {ocrLoading ? 'Extracting Data...' : 'Extract with AI (OCR)'}
+        <Button variant="primary" size="lg" fullWidth icon="fas fa-magic" loading={ocrLoading} onClick={onRunOCR}>
+          {ocrLoading ? 'Extracting with AI…' : '✨ Extract Data with AI (OCR)'}
         </Button>
       )}
 
-      <button
-        onClick={onSkip}
-        className="w-full text-center text-sm text-blue-600 font-medium py-2"
-      >
+      <button onClick={onSkip} className="w-full text-center text-sm text-gray-400 font-medium py-1 hover:text-blue-600 transition-colors">
         Skip OCR – fill form manually →
       </button>
     </div>
   )
 }
 
+// ─────────────────────────────────────────────
+// Review Step
+// ─────────────────────────────────────────────
 function ReviewStep({ visit, invoiceNumber, setInvoiceNumber, invoiceDate, setInvoiceDate, claimedAmount, setClaimedAmount, notes, setNotes, items, imagePreview, ocrResult, submitLoading, onBack, onSubmit }: {
   visit: Visit
-  invoiceNumber: string
-  setInvoiceNumber: (v: string) => void
-  invoiceDate: string
-  setInvoiceDate: (v: string) => void
-  claimedAmount: string
-  setClaimedAmount: (v: string) => void
-  notes: string
-  setNotes: (v: string) => void
+  invoiceNumber: string; setInvoiceNumber: (v: string) => void
+  invoiceDate: string; setInvoiceDate: (v: string) => void
+  claimedAmount: string; setClaimedAmount: (v: string) => void
+  notes: string; setNotes: (v: string) => void
   items: { description: string; amount: number }[]
   imagePreview: string | null
   ocrResult: ParsedInvoice | null
@@ -411,7 +553,7 @@ function ReviewStep({ visit, invoiceNumber, setInvoiceNumber, invoiceDate, setIn
       {ocrResult && (
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-start gap-2">
           <i className="fas fa-check-circle text-emerald-500 text-sm mt-0.5" />
-          <p className="text-xs text-emerald-700 font-medium">OCR extraction successful! Form auto-filled. Please review.</p>
+          <p className="text-xs text-emerald-700 font-medium">AI OCR extraction successful! Form has been auto-filled. Please review.</p>
         </div>
       )}
 
@@ -419,7 +561,7 @@ function ReviewStep({ visit, invoiceNumber, setInvoiceNumber, invoiceDate, setIn
       <div className="bg-gray-50 rounded-xl p-3 text-sm">
         <div className="flex items-center justify-between">
           <span className="text-gray-500">Visit</span>
-          <span className="font-medium text-gray-800">{visit.clinic} • {formatDate(visit.date)}</span>
+          <span className="font-medium text-gray-800">{visit.clinic} · {formatDate(visit.date)}</span>
         </div>
         <div className="flex items-center justify-between mt-1">
           <span className="text-gray-500">Diagnosis</span>
@@ -427,40 +569,26 @@ function ReviewStep({ visit, invoiceNumber, setInvoiceNumber, invoiceDate, setIn
         </div>
       </div>
 
-      {/* Form Fields */}
       <FormField label="Invoice Number" icon="fas fa-hashtag">
-        <input
-          type="text"
-          value={invoiceNumber}
-          onChange={e => setInvoiceNumber(e.target.value)}
+        <input type="text" value={invoiceNumber} onChange={e => setInvoiceNumber(e.target.value)}
           placeholder="e.g. INV-2026-001"
-          className="w-full bg-transparent text-sm text-gray-800 focus:outline-none placeholder-gray-300"
-        />
+          className="w-full bg-transparent text-sm text-gray-800 focus:outline-none placeholder-gray-300" />
       </FormField>
 
       <FormField label="Invoice Date" icon="fas fa-calendar">
-        <input
-          type="date"
-          value={invoiceDate}
-          onChange={e => setInvoiceDate(e.target.value)}
-          className="w-full bg-transparent text-sm text-gray-800 focus:outline-none"
-        />
+        <input type="date" value={invoiceDate} onChange={e => setInvoiceDate(e.target.value)}
+          className="w-full bg-transparent text-sm text-gray-800 focus:outline-none" />
       </FormField>
 
       <FormField label="Claimed Amount (USD)" icon="fas fa-dollar-sign">
-        <input
-          type="number"
-          value={claimedAmount}
-          onChange={e => setClaimedAmount(e.target.value)}
+        <input type="number" value={claimedAmount} onChange={e => setClaimedAmount(e.target.value)}
           step="0.01"
-          className="w-full bg-transparent text-sm text-gray-800 focus:outline-none"
-        />
+          className="w-full bg-transparent text-sm text-gray-800 focus:outline-none" />
       </FormField>
 
-      {/* Invoice Items */}
       {items.length > 0 && (
         <div className="bg-gray-50 rounded-xl p-3">
-          <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Invoice Items</p>
+          <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Invoice Items (from OCR)</p>
           {items.map((item, i) => (
             <div key={i} className="flex justify-between text-sm py-1">
               <span className="text-gray-600">{item.description}</span>
@@ -474,29 +602,23 @@ function ReviewStep({ visit, invoiceNumber, setInvoiceNumber, invoiceDate, setIn
         </div>
       )}
 
-      {/* Attachment preview */}
       {imagePreview && (
         <div>
-          <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Attachment</p>
-          <img src={imagePreview} alt="Invoice" className="w-full rounded-xl object-cover max-h-32" />
+          <p className="text-xs font-semibold text-gray-500 uppercase mb-2">Attachment Preview</p>
+          <img src={imagePreview} alt="Invoice" className="w-full rounded-xl object-contain max-h-36 bg-gray-100" />
         </div>
       )}
 
       <FormField label="Notes (Optional)" icon="fas fa-comment">
-        <textarea
-          value={notes}
-          onChange={e => setNotes(e.target.value)}
-          placeholder="Any additional information..."
-          rows={3}
-          className="w-full bg-transparent text-sm text-gray-800 focus:outline-none placeholder-gray-300 resize-none"
-        />
+        <textarea value={notes} onChange={e => setNotes(e.target.value)}
+          placeholder="Any additional information…" rows={3}
+          className="w-full bg-transparent text-sm text-gray-800 focus:outline-none placeholder-gray-300 resize-none" />
       </FormField>
 
       <div className="flex gap-3 pt-2">
-        <Button variant="secondary" size="lg" onClick={onBack} className="flex-1">
-          Back
-        </Button>
-        <Button variant="success" size="lg" onClick={onSubmit} loading={submitLoading} icon="fas fa-paper-plane" className="flex-2" style={{ flex: 2 }}>
+        <Button variant="secondary" size="lg" onClick={onBack} className="flex-1">Back</Button>
+        <Button variant="success" size="lg" onClick={onSubmit} loading={submitLoading}
+          icon="fas fa-paper-plane" style={{ flex: 2 }}>
           Submit Claim
         </Button>
       </div>
@@ -514,4 +636,8 @@ function FormField({ label, icon, children }: { label: string; icon: string; chi
       {children}
     </div>
   )
+}
+
+function formatCurrency(amount: number): string {
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount)
 }

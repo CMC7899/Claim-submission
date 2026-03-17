@@ -449,7 +449,7 @@ function ClaimFormModal({
   const runOCR = async () => {
     if (!imageBase64) { onError('Please upload or capture an invoice image first'); return }
     if (!apiKey) {
-      onError('Google AI API key not set. Please go to Settings and add your Gemini API key.')
+      onError('Smart scanning is currently unavailable. Please fill the form manually.')
       return
     }
     setOcrLoading(true)
@@ -475,13 +475,11 @@ function ClaimFormModal({
         setStep('review')
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'OCR failed'
-      if (msg.includes('API key')) {
-        onError('Invalid API key. Please check your Google AI Studio key in Settings.')
-      } else if (msg.includes('quota') || msg.includes('QUOTA')) {
-        onError('API quota exceeded. Try again later or check your Google AI Studio limits.')
+      const msg = err instanceof Error ? err.message : 'Scan failed'
+      if (msg.includes('API key') || msg.includes('quota') || msg.includes('QUOTA')) {
+        onError('Invoice scanning is temporarily unavailable. Please fill the form manually.')
       } else {
-        onError(`OCR error: ${msg}`)
+        onError(`Scanning failed. Please fill the form manually.`)
       }
     } finally {
       setOcrLoading(false)
@@ -637,8 +635,8 @@ function UploadStep({ imagePreview, ocrLoading, apiKey, fileInputRef, onFileSele
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-start gap-2">
           <i className="fas fa-exclamation-triangle text-amber-500 text-sm mt-0.5 flex-shrink-0" />
           <div>
-            <p className="text-xs font-semibold text-amber-700">Google AI API key not set</p>
-            <p className="text-xs text-amber-600 mt-0.5">Go to <strong>Settings → API Key</strong> to add your Gemini API key for AI-powered OCR.</p>
+            <p className="text-xs font-semibold text-amber-700">Smart scanning unavailable</p>
+            <p className="text-xs text-amber-600 mt-0.5">Invoice scanning is not configured. You can still fill in the details manually.</p>
           </div>
         </div>
       )}
@@ -703,9 +701,9 @@ function UploadStep({ imagePreview, ocrLoading, apiKey, fileInputRef, onFileSele
       {imagePreview && (
         <Button variant="primary" size="lg" fullWidth loading={ocrLoading} onClick={onRunOCR}>
           {ocrLoading ? (
-            <>Gemini AI scanning invoice...</>
+            <>Scanning invoice, please wait...</>
           ) : (
-            <><i className="fas fa-magic mr-2" />Extract Data with Gemini AI</>
+            <><i className="fas fa-magic mr-2" />Scan &amp; Extract Invoice Data</>
           )}
         </Button>
       )}
@@ -746,8 +744,8 @@ function ReviewStep({
       {ocrResult && (ocrResult.invoiceNumber || ocrResult.clinic || ocrResult.items?.length > 0) && (
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
           <div className="flex items-center gap-2 mb-1.5">
-            <i className="fas fa-magic text-emerald-500 text-sm" />
-            <p className="text-xs text-emerald-700 font-semibold">✨ Gemini AI extracted invoice data — please review and edit if needed</p>
+            <i className="fas fa-check-circle text-emerald-500 text-sm" />
+            <p className="text-xs text-emerald-700 font-semibold">Invoice data extracted — please review and edit if needed</p>
           </div>
           <div className="flex flex-wrap gap-2 mt-1">
             {ocrResult.clinic && <span className="text-xs bg-white text-emerald-700 px-2 py-0.5 rounded-full border border-emerald-200">🏥 {ocrResult.clinic}</span>}

@@ -109,12 +109,12 @@ export default function ClaimDetailPage({ claimId, onBack, onSuccess }: ClaimDet
           </div>
         </Card>
 
-        {/* Invoice Data from OCR */}
+        {/* Invoice Details */}
         {invoiceData && (invoiceData.invoiceNumber || invoiceItems.length > 0) && (
           <Card>
             <h3 className="font-semibold text-gray-800 text-sm mb-3 flex items-center gap-2">
-              <i className="fas fa-magic text-purple-400" />
-              AI-Extracted Invoice Data
+              <i className="fas fa-file-invoice text-purple-400" />
+              Invoice Details
             </h3>
             {invoiceData.invoiceNumber && (
               <div className="flex justify-between text-sm mb-2 pb-2 border-b border-gray-100">

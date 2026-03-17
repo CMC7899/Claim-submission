@@ -106,7 +106,7 @@ export default function RejectExplainPage({ claimId, onBack, onSuccess }: Reject
 
   const transcribeAudio = async () => {
     if (!audioBlob) return
-    if (!apiKey) { setToast({ message: 'Please set your Google AI API key in Settings', type: 'warning' }); return }
+    if (!apiKey) { setToast({ message: 'Voice-to-text is currently unavailable. You can type your explanation below.', type: 'warning' }); return }
 
     setRecordingState('processing')
     try {
@@ -117,9 +117,9 @@ export default function RejectExplainPage({ claimId, onBack, onSuccess }: Reject
           const result = await api.speechToText(base64, audioBlob.type, apiKey)
           setTranscript(result.transcript)
           setTranscript2(result.transcript)
-          setToast({ message: 'Audio transcribed successfully!', type: 'success' })
+          setToast({ message: 'Recording converted to text successfully!', type: 'success' })
         } catch (err) {
-          setToast({ message: err instanceof Error ? err.message : 'Transcription failed', type: 'error' })
+          setToast({ message: err instanceof Error ? err.message : 'Voice-to-text conversion failed', type: 'error' })
         } finally {
           setRecordingState('stopped')
         }
@@ -241,8 +241,8 @@ export default function RejectExplainPage({ claimId, onBack, onSuccess }: Reject
           <ol className="space-y-1.5">
             {[
               'Record an audio explanation (max 2 minutes)',
-              'AI will transcribe your recording to text',
-              'Review and edit the transcript if needed',
+              'System will convert your recording to text automatically',
+              'Review and edit the text if needed',
               'Submit your appeal — both audio and text will be saved',
             ].map((step, i) => (
               <li key={i} className="flex items-start gap-2 text-xs text-gray-600">
@@ -306,7 +306,7 @@ export default function RejectExplainPage({ claimId, onBack, onSuccess }: Reject
               )}
               {recordingState === 'processing' && (
                 <p className="text-sm text-blue-600 flex items-center gap-2">
-                  <LoadingSpinner size="sm" /> Transcribing audio...
+                  <LoadingSpinner size="sm" /> Converting audio to text...
                 </p>
               )}
               {recordingState === 'stopped' && (
@@ -332,7 +332,7 @@ export default function RejectExplainPage({ claimId, onBack, onSuccess }: Reject
                   onClick={transcribeAudio}
                   disabled={!apiKey}
                 >
-                  {apiKey ? '✨ Transcribe with Gemini AI' : 'Set API Key in Settings to Transcribe'}
+                  {apiKey ? 'Convert Recording to Text' : 'Voice-to-Text Unavailable'}
                 </Button>
               )}
 
@@ -351,7 +351,7 @@ export default function RejectExplainPage({ claimId, onBack, onSuccess }: Reject
           <h3 className="font-semibold text-gray-800 text-sm mb-3 flex items-center gap-2">
             <i className="fas fa-file-alt text-gray-400" />
             Written Explanation
-            {transcript && <span className="text-xs bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">AI-generated</span>}
+            {transcript && <span className="text-xs bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">Auto-filled from recording</span>}
           </h3>
           <textarea
             value={transcript2}

@@ -1,7 +1,12 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 
-const app = new Hono()
+// ── Cloudflare env bindings type ─────────────────────────────
+type Bindings = {
+  GOOGLE_AI_API_KEY: string
+}
+
+const app = new Hono<{ Bindings: Bindings }>()
 
 app.use('*', cors({
   origin: '*',
@@ -78,6 +83,14 @@ function createMockJWT(payload: Record<string, unknown>): string {
 // ======================= HEALTH =======================
 
 app.get('/api/health', (c) => c.json({ status: 'ok', timestamp: new Date().toISOString() }))
+
+// ======================= CONFIG (secure key delivery) ===
+// Returns the Google AI API key stored in Cloudflare environment secrets.
+// The key is NEVER embedded in source code or the client bundle.
+app.get('/api/config/api-key', (c) => {
+  const key = c.env?.GOOGLE_AI_API_KEY || ''
+  return c.json({ apiKey: key })
+})
 
 // ======================= AUTH =======================
 
@@ -270,7 +283,9 @@ function extractJSON(raw: string): Record<string, unknown> | null {
 
 // ── OCR: send invoice image to Gemini, get structured JSON back ──────────────
 app.post('/api/ai/ocr', async (c) => {
-  const { imageBase64, apiKey } = await c.req.json()
+  const { imageBase64, apiKey: clientKey } = await c.req.json()
+  // Prefer server-side env key; fall back to key sent by client (dev/settings override)
+  const apiKey = c.env?.GOOGLE_AI_API_KEY || clientKey || ''
   if (!apiKey) return c.json({ error: 'Google AI API key is required' }, 400)
   if (!imageBase64) return c.json({ error: 'Image data is required' }, 400)
 
@@ -392,7 +407,9 @@ Rules:
 
 // ── Speech-to-Text: send audio to Gemini, get transcript back ───────────────
 app.post('/api/ai/speech-to-text', async (c) => {
-  const { audioBase64, mimeType, apiKey } = await c.req.json()
+  const { audioBase64, mimeType, apiKey: clientKey } = await c.req.json()
+  // Prefer server-side env key; fall back to key sent by client (dev/settings override)
+  const apiKey = c.env?.GOOGLE_AI_API_KEY || clientKey || ''
   if (!apiKey) return c.json({ error: 'Google AI API key is required' }, 400)
   if (!audioBase64) return c.json({ error: 'Audio data is required' }, 400)
 

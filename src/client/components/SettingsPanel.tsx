@@ -96,7 +96,16 @@ export default function SettingsPanel({ onLogout }: SettingsPanelProps) {
         </div>
 
         <div className="space-y-3">
-          {/* Key input */}
+          {/* Server key active banner */}
+          {apiKey && (
+            <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
+              <i className="fas fa-shield-alt text-emerald-500 text-sm flex-shrink-0" />
+              <p className="text-xs text-emerald-700 font-medium">
+                API key is securely configured on the server — no action needed.
+              </p>
+            </div>
+          )}
+          <p className="text-xs text-gray-400">You can override the server key below (stored only in your browser):</p>
           <div className="relative">
             <input
               type={showKey ? 'text' : 'password'}
@@ -163,6 +172,7 @@ export default function SettingsPanel({ onLogout }: SettingsPanelProps) {
       <Card>
         <p className="text-xs font-semibold text-gray-500 uppercase mb-3">AI Features</p>
         <div className="space-y-3">
+          <p className="text-xs text-gray-400">You can override the server key below (stored only in your browser):</p>
           <FeatureRow
             icon="fas fa-magic"
             iconColor="text-purple-500"

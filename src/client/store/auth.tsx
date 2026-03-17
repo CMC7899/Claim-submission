@@ -14,33 +14,55 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | null>(null)
 
-// Default API key (can be overridden in Settings)
-const DEFAULT_API_KEY = 'AIzaSyBuQ4kH0-In6n12xUKvJkk5oawY2ocIo4w'
+// ── Fetch the Google AI API key from the server (stored in Cloudflare env) ──
+// This keeps the key out of source code and the client bundle entirely.
+async function fetchServerApiKey(): Promise<string> {
+  try {
+    const res = await fetch('/api/config/api-key')
+    if (res.ok) {
+      const data = await res.json() as { apiKey?: string }
+      return data.apiKey || ''
+    }
+  } catch { /* network error — fall through */ }
+  return ''
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
-  const [apiKey, setApiKeyState] = useState(DEFAULT_API_KEY)
+  const [apiKey, setApiKeyState] = useState('')
 
   useEffect(() => {
     // Restore session
     const token = localStorage.getItem('auth_token')
     const userData = localStorage.getItem('user_data')
     if (token && userData) {
-      try {
-        setUser(JSON.parse(userData))
-      } catch {}
+      try { setUser(JSON.parse(userData)) } catch {}
     }
-    // Load API key – seed default if none saved yet
-    settingsDB.getApiKey().then(async key => {
-      if (key) {
-        setApiKeyState(key)
+
+    // Load API key:
+    //   1. Check IndexedDB (user may have overridden in Settings)
+    //   2. If none saved, fetch from server env (Cloudflare secret)
+    //   3. If server returns empty, leave blank — user must set in Settings
+    settingsDB.getApiKey().then(async (saved) => {
+      if (saved) {
+        setApiKeyState(saved)
       } else {
-        // First run: persist the default key so Settings shows it pre-filled
-        await settingsDB.setApiKey(DEFAULT_API_KEY)
-        setApiKeyState(DEFAULT_API_KEY)
+        const serverKey = await fetchServerApiKey()
+        if (serverKey) {
+          // Persist so subsequent loads skip the network call
+          await settingsDB.setApiKey(serverKey)
+          setApiKeyState(serverKey)
+        }
+        // If serverKey is empty the user will see the "set API key" prompt in Settings
       }
-    }).catch(() => {})
+    }).catch(() => {
+      // IndexedDB unavailable — try server key directly
+      fetchServerApiKey().then(k => { if (k) setApiKeyState(k) })
+    }).finally(() => {
+      setLoading(false)
+    })
+
     setLoading(false)
   }, [])
 

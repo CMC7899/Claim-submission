@@ -208,10 +208,65 @@ app.post('/api/assessor/claims/:claimId/reject', async (c) => {
   return c.json({ success: true, claim })
 })
 
-// ======================= AI (Gemini 2.0 Flash) =======================
+// ======================= AI (Gemini 2.5 Flash) =======================
 
 const GEMINI_MODEL = 'gemini-2.5-flash'
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models'
+
+/**
+ * Robustly extract the first complete JSON object from a Gemini response.
+ * Handles: plain JSON, ```json ... ```, ``` ... ```, leading prose, trailing prose.
+ */
+function extractJSON(raw: string): Record<string, unknown> | null {
+  if (!raw || !raw.trim()) return null
+
+  // 1. Strip ALL markdown code fences (handles ```json, ```, and variants with
+  //    whitespace/newlines before/after the fence markers)
+  const stripped = raw
+    .replace(/`{3,}json\s*/gi, '')   // opening ```json fence (any case, any spacing)
+    .replace(/`{3,}\s*/g, '')         // any other ``` fences
+    .trim()
+
+  // 2. Try parsing the stripped text directly
+  try { return JSON.parse(stripped) } catch { /* fall through */ }
+
+  // 3. Find the outermost JSON object using a bracket-counting walk.
+  //    This is far more reliable than a greedy regex on deeply-nested JSON.
+  const start = raw.indexOf('{')
+  if (start === -1) return null
+
+  let depth = 0
+  let inString = false
+  let escape = false
+
+  for (let i = start; i < raw.length; i++) {
+    const ch = raw[i]
+
+    if (escape) { escape = false; continue }
+    if (ch === '\\' && inString) { escape = true; continue }
+    if (ch === '"') { inString = !inString; continue }
+    if (inString) continue
+
+    if (ch === '{') depth++
+    else if (ch === '}') {
+      depth--
+      if (depth === 0) {
+        // Found the closing brace — try to parse this slice
+        try {
+          return JSON.parse(raw.slice(start, i + 1))
+        } catch {
+          // If this slice fails, keep scanning for the next candidate
+          depth = 0
+          const next = raw.indexOf('{', i + 1)
+          if (next === -1) return null
+          i = next - 1   // restart loop from next '{'
+        }
+      }
+    }
+  }
+
+  return null
+}
 
 // ── OCR: send invoice image to Gemini, get structured JSON back ──────────────
 app.post('/api/ai/ocr', async (c) => {
@@ -231,21 +286,25 @@ app.post('/api/ai/ocr', async (c) => {
     }
 
     const prompt = `You are an invoice OCR assistant. Analyze this invoice image and extract all data.
-Return ONLY a valid JSON object (no markdown, no code fences) with this exact schema:
+Return ONLY a valid JSON object with this exact schema (no markdown, no code fences, no extra text):
 {
-  "invoiceNumber": "string or empty",
-  "date": "YYYY-MM-DD or original date string or empty",
-  "clinic": "clinic/hospital name or empty",
-  "doctor": "doctor name or empty",
-  "patientName": "patient name or empty",
-  "totalAmount": number (0 if not found),
-  "currency": "USD or detected currency",
+  "invoiceNumber": "string or empty string",
+  "date": "YYYY-MM-DD or original date string or empty string",
+  "clinic": "store/clinic/hospital name or empty string",
+  "doctor": "doctor or staff name or empty string",
+  "patientName": "customer/patient name or empty string",
+  "totalAmount": <number, 0 if not found>,
+  "currency": "detected currency code (e.g. USD, VND, EUR) or USD",
   "items": [
-    { "description": "item name", "quantity": 1, "unitPrice": number, "amount": number }
+    { "description": "item name", "quantity": <number>, "unitPrice": <number>, "amount": <number> }
   ],
-  "rawText": "full extracted text from the invoice"
+  "rawText": "full text extracted from the receipt/invoice"
 }
-Be thorough — extract every line item, fee, and charge visible on the invoice.`
+Rules:
+- Extract EVERY line item, fee, and charge visible.
+- For non-medical receipts (restaurants, retail, etc.) still extract all items.
+- Amounts should be plain numbers without currency symbols.
+- If a field is not visible, use empty string or 0.`
 
     const geminiUrl = `${GEMINI_BASE}/${GEMINI_MODEL}:generateContent?key=${apiKey}`
     const response = await fetch(geminiUrl, {
@@ -261,7 +320,7 @@ Be thorough — extract every line item, fee, and charge visible on the invoice.
         generationConfig: {
           temperature: 0.1,
           topP: 0.95,
-          maxOutputTokens: 2048,
+          maxOutputTokens: 4096,
         },
       }),
     })
@@ -272,7 +331,7 @@ Be thorough — extract every line item, fee, and charge visible on the invoice.
       try {
         const errJson = JSON.parse(errText)
         errMsg = errJson?.error?.message || errMsg
-      } catch {}
+      } catch { /* ignore */ }
       return c.json({ error: errMsg, details: errText }, 500)
     }
 
@@ -285,55 +344,44 @@ Be thorough — extract every line item, fee, and charge visible on the invoice.
 
     const rawOutput = data.candidates?.[0]?.content?.parts?.[0]?.text || ''
 
-    // Strip markdown code fences if Gemini wraps output
-    const jsonStr = rawOutput
-      .replace(/^```json\s*/i, '')
-      .replace(/^```\s*/i, '')
-      .replace(/\s*```$/i, '')
-      .trim()
-
-    let parsed: Record<string, unknown>
-    try {
-      parsed = JSON.parse(jsonStr)
-    } catch {
-      // Fallback: try to extract JSON object from response
-      const jsonMatch = rawOutput.match(/\{[\s\S]*\}/)
-      if (jsonMatch) {
-        try {
-          parsed = JSON.parse(jsonMatch[0])
-        } catch {
-          return c.json({ error: 'Failed to parse Gemini response as JSON', details: rawOutput }, 500)
-        }
-      } else {
-        return c.json({ error: 'Gemini returned no parseable JSON', details: rawOutput }, 500)
-      }
+    // Use the robust JSON extractor
+    const parsed = extractJSON(rawOutput)
+    if (!parsed) {
+      return c.json({
+        error: 'Failed to parse Gemini response as JSON',
+        details: rawOutput.slice(0, 500),   // only send first 500 chars to avoid huge payloads
+      }, 500)
     }
 
-    // Normalise items array — ensure amount field exists
-    const items = (parsed.items as Array<Record<string, unknown>> || []).map(item => ({
-      description: String(item.description || item.name || ''),
-      quantity: Number(item.quantity ?? 1),
-      unitPrice: Number(item.unitPrice ?? item.unit_price ?? item.amount ?? 0),
-      amount: Number(item.amount ?? item.total ?? 0),
-    })).filter(i => i.description)
+    // Normalise items array
+    const items = (Array.isArray(parsed.items) ? parsed.items as Array<Record<string, unknown>> : [])
+      .map(item => ({
+        description: String(item.description ?? item.name ?? '').trim(),
+        quantity: Number(item.quantity ?? 1),
+        unitPrice: Number(item.unitPrice ?? item.unit_price ?? item.price ?? item.amount ?? 0),
+        amount: Number(item.amount ?? item.total ?? item.subtotal ?? 0),
+      }))
+      .filter(i => i.description.length > 0)
 
-    // Re-derive total if missing
-    let totalAmount = Number(parsed.totalAmount ?? parsed.total ?? 0)
+    // Re-derive total if missing or zero
+    let totalAmount = Number(parsed.totalAmount ?? parsed.total ?? parsed.grandTotal ?? 0)
     if (!totalAmount && items.length > 0) {
       totalAmount = items.reduce((s, i) => s + i.amount, 0)
     }
 
+    const rawText = String(parsed.rawText || rawOutput)
+
     const result = {
-      invoiceNumber: String(parsed.invoiceNumber || ''),
-      date: String(parsed.date || ''),
-      clinic: String(parsed.clinic || ''),
-      doctor: String(parsed.doctor || ''),
-      patientName: String(parsed.patientName || ''),
+      invoiceNumber: String(parsed.invoiceNumber ?? ''),
+      date: String(parsed.date ?? ''),
+      clinic: String(parsed.clinic ?? parsed.store ?? parsed.restaurant ?? ''),
+      doctor: String(parsed.doctor ?? parsed.staff ?? ''),
+      patientName: String(parsed.patientName ?? parsed.customer ?? ''),
       totalAmount,
-      currency: String(parsed.currency || 'USD'),
+      currency: String(parsed.currency ?? 'USD'),
       items,
-      rawText: String(parsed.rawText || rawOutput),
-      rawLines: String(parsed.rawText || '').split('\n').filter(Boolean),
+      rawText,
+      rawLines: rawText.split('\n').filter(Boolean),
     }
 
     return c.json({ success: true, rawText: result.rawText, parsed: result })

@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react'
 import { useAuth } from '../store/auth'
 import { api, Claim } from '../utils/api'
-import { audioDB } from '../store/db'
+import { audioDB, claimsDB, persistExplanation } from '../store/db'
 import { Button, Card, TopBar, LoadingSpinner, Toast, formatCurrency, formatDate } from '../components/UI'
 
 interface RejectExplainProps {
@@ -169,6 +169,17 @@ export default function RejectExplainPage({ claimId, onBack, onSuccess }: Reject
         audioBase64,
         audioMimeType,
       })
+
+      // ── Persist explanation to IndexedDB ──────────────────────────
+      // Look up the visitId for this claim from IndexedDB
+      const storedClaim = await claimsDB.get(claimId)
+      const visitIdForClaim = storedClaim?.visitId ?? claim?.visitId ?? ''
+      await persistExplanation(
+        claimId,
+        visitIdForClaim,
+        transcript2,
+        audioBase64,
+      )
 
       setToast({ message: 'Explanation submitted successfully!', type: 'success' })
       setTimeout(() => { onSuccess?.(); onBack() }, 1500)

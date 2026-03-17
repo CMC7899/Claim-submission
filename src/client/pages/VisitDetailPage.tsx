@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react'
 import { useAuth } from '../store/auth'
 import { api, Visit, ParsedInvoice } from '../utils/api'
+import { visitsDB, claimsDB, persistSubmittedClaim } from '../store/db'
 import { Button, Card, TopBar, LoadingSpinner, Toast, StatusBadge, formatCurrency, formatDate } from '../components/UI'
 
 interface VisitDetailProps {
@@ -17,7 +18,37 @@ export default function VisitDetailPage({ visitId, onBack, onNavigate }: VisitDe
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' | 'warning' } | null>(null)
 
   useEffect(() => {
-    api.getVisit(visitId).then(r => setVisit(r.visit)).finally(() => setLoading(false))
+    const load = async () => {
+      try {
+        // 1. Try IndexedDB first (has latest claimStatus from local submissions)
+        const local = await visitsDB.get(visitId)
+        if (local) {
+          setVisit({
+            visitId:     local.visitId,
+            date:        local.date,
+            clinic:      local.clinic,
+            doctor:      local.doctor,
+            diagnosis:   local.diagnosis,
+            totalAmount: local.totalAmount,
+            status:      local.status,
+            claimStatus: local.claimStatus,
+          })
+          setLoading(false)
+          return
+        }
+        // 2. Fallback: fetch from server
+        const r = await api.getVisit(visitId)
+        setVisit(r.visit)
+      } catch {
+        try {
+          const r = await api.getVisit(visitId)
+          setVisit(r.visit)
+        } catch { /* visit not found */ }
+      } finally {
+        setLoading(false)
+      }
+    }
+    load()
   }, [visitId])
 
   if (loading) return <div className="min-h-screen flex items-center justify-center"><LoadingSpinner size="lg" /></div>
@@ -70,11 +101,22 @@ export default function VisitDetailPage({ visitId, onBack, onNavigate }: VisitDe
         {visit.claimStatus === 'rejected' && (
           <Button variant="danger" size="lg" fullWidth icon="fas fa-microphone"
             onClick={async () => {
+              // 1. Look up the claim from IndexedDB (covers locally-submitted claims)
+              try {
+                const localClaim = await claimsDB.getByVisit(visitId)
+                if (localClaim) {
+                  onNavigate('rejectExplain', { claimId: localClaim.claimId })
+                  return
+                }
+              } catch { /* continue to server fallback */ }
+              // 2. Fall back to server
               try {
                 const r = await api.getAssessorClaims()
                 const claim = r.claims.find(c => c.visitId === visitId)
-                if (claim) onNavigate('rejectExplain', { claimId: claim.claimId })
-              } catch { onNavigate('rejectExplain', { claimId: 'c004' }) }
+                if (claim) { onNavigate('rejectExplain', { claimId: claim.claimId }); return }
+              } catch { /* ignore */ }
+              // 3. Last resort: fallback to a known rejected claim id
+              onNavigate('rejectExplain', { claimId: visitId })
             }}>
             Explain Rejection &amp; Appeal
           </Button>
@@ -455,7 +497,8 @@ function ClaimFormModal({
         type: 'image/jpeg',
         size: Math.round(imageBase64.length * 0.75),
       }] : []
-      await api.submitClaim({
+
+      const submitData = {
         visitId: visit.visitId, visitDate: visit.date, clinic: visit.clinic,
         diagnosis: visit.diagnosis, totalAmount: visit.totalAmount,
         claimedAmount: parseFloat(claimedAmount) || visit.totalAmount,
@@ -466,7 +509,32 @@ function ClaimFormModal({
           ...(ocrResult?.patientName ? { patientName: ocrResult.patientName } : {}),
         },
         attachments, patientId: user?.id || 'p001', patientName: user?.name || 'Patient',
-      })
+      }
+
+      const response = await api.submitClaim(submitData)
+      const returnedClaim = response.claim
+
+      // ── Persist to IndexedDB so data survives navigation/reload ──
+      await persistSubmittedClaim({
+        claimId:         returnedClaim.claimId,
+        visitId:         visit.visitId,
+        patientId:       user?.id || 'p001',
+        patientName:     user?.name || 'Patient',
+        visitDate:       visit.date,
+        clinic:          visit.clinic,
+        diagnosis:       visit.diagnosis,
+        totalAmount:     visit.totalAmount,
+        claimedAmount:   parseFloat(claimedAmount) || visit.totalAmount,
+        status:          'pending',
+        attachments:     attachments,
+        invoiceData:     (submitData.invoiceData as Record<string, unknown>) || null,
+        notes:           notes,
+        assessorNotes:   '',
+        explanationText: null,
+        explanationAudio: null,
+        submittedAt:     returnedClaim.submittedAt || new Date().toISOString(),
+      }, visit.visitId)
+
       onSuccess()
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Submission failed. Please try again.')

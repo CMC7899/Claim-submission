@@ -321,7 +321,7 @@ export default function RejectExplainPage({ claimId, onBack, onSuccess }: Reject
                   onClick={transcribeAudio}
                   disabled={!apiKey}
                 >
-                  {apiKey ? 'Transcribe with AI' : 'Set API Key in Settings to Transcribe'}
+                  {apiKey ? '✨ Transcribe with Gemini AI' : 'Set API Key in Settings to Transcribe'}
                 </Button>
               )}
 

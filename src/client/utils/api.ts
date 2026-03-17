@@ -172,9 +172,12 @@ export interface ParsedInvoice {
   date: string
   clinic: string
   doctor: string
+  patientName: string
   totalAmount: number
-  items: { description: string; amount: number }[]
+  currency: string
+  items: { description: string; quantity: number; unitPrice: number; amount: number }[]
   rawLines: string[]
+  rawText: string
 }
 
 export interface Notification {

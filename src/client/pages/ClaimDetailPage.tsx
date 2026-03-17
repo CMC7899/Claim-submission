@@ -15,6 +15,7 @@ export default function ClaimDetailPage({ claimId, onBack, onSuccess }: ClaimDet
   const [showApproveModal, setShowApproveModal] = useState(false)
   const [showRejectModal, setShowRejectModal] = useState(false)
   const [assessorNotes, setAssessorNotes] = useState('')
+  const [expandedImage, setExpandedImage] = useState<string | null>(null)
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null)
 
   useEffect(() => {
@@ -31,7 +32,7 @@ export default function ClaimDetailPage({ claimId, onBack, onSuccess }: ClaimDet
       const res = await api.approveClaim(claimId, assessorNotes || 'Claim approved after review.')
       setClaim(res.claim)
       setShowApproveModal(false)
-      setToast({ message: 'Claim approved successfully', type: 'success' })
+      setToast({ message: '✅ Claim approved successfully', type: 'success' })
       onSuccess?.()
     } catch {
       setToast({ message: 'Failed to approve claim', type: 'error' })
@@ -61,10 +62,17 @@ export default function ClaimDetailPage({ claimId, onBack, onSuccess }: ClaimDet
   if (!claim) return <div className="p-6 text-center text-gray-500">Claim not found</div>
 
   const canAct = claim.status === 'pending' || claim.status === 'resubmitted'
-  const invoiceItems = (claim.invoiceData as { items?: { description: string; amount: number }[] })?.items || []
+  const invoiceData = claim.invoiceData as {
+    invoiceNumber?: string;
+    date?: string;
+    items?: { description: string; amount: number; quantity?: number; unitPrice?: number }[]
+  } | null
+  const invoiceItems = invoiceData?.items || []
+  const imageAttachments = claim.attachments.filter(a => a.type.startsWith('image/') || a.url.startsWith('data:image'))
+  const otherAttachments = claim.attachments.filter(a => !a.type.startsWith('image/') && !a.url.startsWith('data:image'))
 
   return (
-    <div className="min-h-screen bg-gray-50 pb-24">
+    <div className="min-h-screen bg-gray-50 pb-28">
       {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
 
       <TopBar
@@ -83,6 +91,11 @@ export default function ClaimDetailPage({ claimId, onBack, onSuccess }: ClaimDet
             <div className="flex-1 min-w-0">
               <h2 className="font-bold text-gray-800 text-lg">{claim.patientName}</h2>
               <p className="text-gray-500 text-sm">Claim #{claim.claimId}</p>
+              {claim.status === 'resubmitted' && (
+                <span className="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium mt-1">
+                  <i className="fas fa-redo text-xs" /> Resubmitted — new explanation available
+                </span>
+              )}
             </div>
           </div>
 
@@ -96,40 +109,112 @@ export default function ClaimDetailPage({ claimId, onBack, onSuccess }: ClaimDet
           </div>
         </Card>
 
-        {/* Invoice Items */}
-        {invoiceItems.length > 0 && (
+        {/* Invoice Data from OCR */}
+        {invoiceData && (invoiceData.invoiceNumber || invoiceItems.length > 0) && (
           <Card>
             <h3 className="font-semibold text-gray-800 text-sm mb-3 flex items-center gap-2">
-              <i className="fas fa-list text-gray-400" />
-              Invoice Breakdown
+              <i className="fas fa-magic text-purple-400" />
+              AI-Extracted Invoice Data
             </h3>
-            <div className="space-y-2">
-              {invoiceItems.map((item, i) => (
-                <div key={i} className="flex justify-between text-sm py-1 border-b border-gray-50 last:border-0">
-                  <span className="text-gray-600">{item.description}</span>
-                  <span className="font-medium text-gray-800">{formatCurrency(item.amount)}</span>
+            {invoiceData.invoiceNumber && (
+              <div className="flex justify-between text-sm mb-2 pb-2 border-b border-gray-100">
+                <span className="text-gray-500 flex items-center gap-1"><i className="fas fa-hashtag text-xs text-gray-400" /> Invoice #</span>
+                <span className="font-medium text-gray-800">{invoiceData.invoiceNumber}</span>
+              </div>
+            )}
+            {invoiceData.date && (
+              <div className="flex justify-between text-sm mb-3 pb-2 border-b border-gray-100">
+                <span className="text-gray-500 flex items-center gap-1"><i className="fas fa-calendar text-xs text-gray-400" /> Invoice Date</span>
+                <span className="font-medium text-gray-800">{invoiceData.date}</span>
+              </div>
+            )}
+            {invoiceItems.length > 0 && (
+              <div>
+                <p className="text-xs font-semibold text-gray-400 uppercase mb-2">Line Items</p>
+                <div className="space-y-1.5">
+                  {invoiceItems.map((item, i) => (
+                    <div key={i} className="flex justify-between text-sm py-1 border-b border-gray-50 last:border-0">
+                      <div className="min-w-0 flex-1 mr-2">
+                        <span className="text-gray-700 font-medium">{item.description}</span>
+                        {item.quantity && item.quantity > 1 && (
+                          <span className="text-xs text-gray-400 ml-1">×{item.quantity}</span>
+                        )}
+                      </div>
+                      <span className="font-semibold text-gray-800 flex-shrink-0">{formatCurrency(item.amount)}</span>
+                    </div>
+                  ))}
+                  <div className="flex justify-between text-sm font-bold pt-1 border-t border-gray-200">
+                    <span className="text-gray-700">Total</span>
+                    <span className="text-blue-600 text-base">{formatCurrency(invoiceItems.reduce((s, i) => s + i.amount, 0))}</span>
+                  </div>
+                </div>
+              </div>
+            )}
+          </Card>
+        )}
+
+        {/* Image Attachments - full preview for assessors */}
+        {imageAttachments.length > 0 && (
+          <Card>
+            <h3 className="font-semibold text-gray-800 text-sm mb-3 flex items-center gap-2">
+              <i className="fas fa-image text-blue-400" />
+              Invoice Images ({imageAttachments.length})
+            </h3>
+            <div className="space-y-3">
+              {imageAttachments.map((att, i) => (
+                <div key={i} className="rounded-xl overflow-hidden border border-gray-200">
+                  <button
+                    onClick={() => setExpandedImage(att.url)}
+                    className="w-full block"
+                  >
+                    <img
+                      src={att.url}
+                      alt={att.name}
+                      className="w-full max-h-64 object-contain bg-gray-100"
+                    />
+                  </button>
+                  <div className="flex items-center justify-between px-3 py-2 bg-gray-50">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <i className="fas fa-image text-blue-400 text-xs flex-shrink-0" />
+                      <p className="text-xs text-gray-600 font-medium truncate">{att.name}</p>
+                      <p className="text-xs text-gray-400 flex-shrink-0">{(att.size / 1024).toFixed(1)} KB</p>
+                    </div>
+                    <div className="flex gap-1.5 flex-shrink-0">
+                      <button
+                        onClick={() => setExpandedImage(att.url)}
+                        className="w-7 h-7 bg-blue-100 rounded-lg flex items-center justify-center"
+                        title="Full screen"
+                      >
+                        <i className="fas fa-expand text-blue-600 text-xs" />
+                      </button>
+                      <a
+                        href={att.url}
+                        download={att.name}
+                        className="w-7 h-7 bg-white border border-gray-200 rounded-lg flex items-center justify-center hover:bg-gray-50"
+                        title="Download"
+                      >
+                        <i className="fas fa-download text-gray-500 text-xs" />
+                      </a>
+                    </div>
+                  </div>
                 </div>
               ))}
-              <div className="flex justify-between text-sm font-bold pt-1">
-                <span>Total</span>
-                <span className="text-blue-600">{formatCurrency(invoiceItems.reduce((s, i) => s + i.amount, 0))}</span>
-              </div>
             </div>
           </Card>
         )}
 
-        {/* Attachments */}
-        {claim.attachments.length > 0 && (
+        {/* Other file attachments */}
+        {otherAttachments.length > 0 && (
           <Card>
             <h3 className="font-semibold text-gray-800 text-sm mb-3 flex items-center gap-2">
               <i className="fas fa-paperclip text-gray-400" />
-              Attachments ({claim.attachments.length})
+              Other Attachments ({otherAttachments.length})
             </h3>
             <div className="space-y-2">
-              {claim.attachments.map((att, i) => (
+              {otherAttachments.map((att, i) => (
                 <div key={i} className="flex items-center gap-3 p-2 bg-gray-50 rounded-xl">
                   <div className="w-8 h-8 bg-blue-100 rounded-lg flex items-center justify-center">
-                    <i className={`fas ${att.type.includes('image') ? 'fa-image' : 'fa-file-alt'} text-blue-500 text-xs`} />
+                    <i className="fas fa-file-alt text-blue-500 text-xs" />
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="text-xs font-medium text-gray-800 truncate">{att.name}</p>
@@ -160,27 +245,33 @@ export default function ClaimDetailPage({ claimId, onBack, onSuccess }: ClaimDet
         )}
 
         {/* Patient Explanation (for resubmitted claims) */}
-        {(claim.status === 'resubmitted' || claim.explanationText) && (
+        {(claim.status === 'resubmitted' || claim.explanationText || claim.explanationAudio) && (
           <Card className="border border-blue-200 bg-blue-50">
             <h3 className="font-semibold text-blue-800 text-sm mb-3 flex items-center gap-2">
               <i className="fas fa-comment-dots text-blue-500" />
               Patient Explanation
+              {claim.status === 'resubmitted' && (
+                <span className="text-xs bg-blue-200 text-blue-800 px-2 py-0.5 rounded-full font-bold">NEW</span>
+              )}
             </h3>
             {claim.explanationText && (
               <div className="bg-white rounded-xl p-3 mb-3">
-                <p className="text-xs font-semibold text-gray-500 uppercase mb-1.5">
-                  <i className="fas fa-file-alt mr-1" /> Transcript
+                <p className="text-xs font-semibold text-gray-500 uppercase mb-1.5 flex items-center gap-1">
+                  <i className="fas fa-file-alt text-gray-400" /> Written Explanation
                 </p>
                 <p className="text-sm text-gray-700 leading-relaxed">{claim.explanationText}</p>
               </div>
             )}
             {claim.explanationAudio && (
               <div className="bg-white rounded-xl p-3">
-                <p className="text-xs font-semibold text-gray-500 uppercase mb-2">
-                  <i className="fas fa-microphone mr-1" /> Audio Recording
+                <p className="text-xs font-semibold text-gray-500 uppercase mb-2 flex items-center gap-1">
+                  <i className="fas fa-microphone text-gray-400" /> Audio Recording
                 </p>
                 <audio controls src={claim.explanationAudio} className="w-full" />
               </div>
+            )}
+            {!claim.explanationText && !claim.explanationAudio && (
+              <p className="text-sm text-blue-600">Patient resubmitted this claim. No explanation provided yet.</p>
             )}
           </Card>
         )}
@@ -193,8 +284,8 @@ export default function ClaimDetailPage({ claimId, onBack, onSuccess }: ClaimDet
               Assessor Decision
             </h3>
             <p className="text-sm text-gray-700 leading-relaxed">{claim.assessorNotes}</p>
-            {claim.approvedAt && <p className="text-xs text-gray-400 mt-1">{formatDateTime(claim.approvedAt)}</p>}
-            {claim.rejectedAt && <p className="text-xs text-gray-400 mt-1">{formatDateTime(claim.rejectedAt)}</p>}
+            {claim.approvedAt && <p className="text-xs text-gray-400 mt-1"><i className="fas fa-clock mr-1" />{formatDateTime(claim.approvedAt)}</p>}
+            {(claim as Record<string, unknown>).rejectedAt && <p className="text-xs text-gray-400 mt-1"><i className="fas fa-clock mr-1" />{formatDateTime(String((claim as Record<string, unknown>).rejectedAt))}</p>}
           </Card>
         )}
       </div>
@@ -223,12 +314,30 @@ export default function ClaimDetailPage({ claimId, onBack, onSuccess }: ClaimDet
         </div>
       )}
 
+      {/* Full-screen image viewer */}
+      {expandedImage && (
+        <div
+          className="fixed inset-0 z-[60] bg-black flex items-center justify-center"
+          onClick={() => setExpandedImage(null)}
+        >
+          <button className="absolute top-4 right-4 w-10 h-10 bg-white/20 rounded-full flex items-center justify-center z-10">
+            <i className="fas fa-times text-white text-lg" />
+          </button>
+          <img
+            src={expandedImage}
+            alt="Invoice"
+            className="max-w-full max-h-full object-contain p-2"
+            onClick={e => e.stopPropagation()}
+          />
+        </div>
+      )}
+
       {/* Approve Modal */}
       <Modal open={showApproveModal} onClose={() => setShowApproveModal(false)} title="Approve Claim">
         <div className="space-y-4">
           <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center gap-2">
             <i className="fas fa-check-circle text-emerald-500" />
-            <p className="text-sm text-emerald-700">You are about to approve this claim of <strong>{formatCurrency(claim.claimedAmount)}</strong>.</p>
+            <p className="text-sm text-emerald-700">Approve claim of <strong>{formatCurrency(claim.claimedAmount)}</strong> for <strong>{claim.patientName}</strong>?</p>
           </div>
           <div>
             <label className="text-xs font-semibold text-gray-500 uppercase block mb-1.5">Notes (Optional)</label>
@@ -251,14 +360,14 @@ export default function ClaimDetailPage({ claimId, onBack, onSuccess }: ClaimDet
         <div className="space-y-4">
           <div className="bg-red-50 border border-red-200 rounded-xl p-3 flex items-start gap-2">
             <i className="fas fa-exclamation-circle text-red-500 mt-0.5" />
-            <p className="text-sm text-red-700">Please provide a clear reason for rejection. The patient will be notified and can submit an explanation.</p>
+            <p className="text-sm text-red-700">The patient will be notified and can submit an audio explanation to appeal.</p>
           </div>
           <div>
-            <label className="text-xs font-semibold text-gray-500 uppercase block mb-1.5">Rejection Reason *</label>
+            <label className="text-xs font-semibold text-gray-500 uppercase block mb-1.5">Rejection Reason <span className="text-red-500">*</span></label>
             <textarea
               value={assessorNotes}
               onChange={e => setAssessorNotes(e.target.value)}
-              placeholder="e.g. Invoice missing required details, treatment not covered..."
+              placeholder="e.g. Invoice missing required details, treatment not covered by plan..."
               rows={4}
               className="w-full border border-gray-200 rounded-xl p-3 text-sm focus:outline-none focus:ring-2 focus:ring-red-400 resize-none"
             />

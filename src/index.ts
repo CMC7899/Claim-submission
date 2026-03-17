@@ -73,25 +73,7 @@ function createMockJWT(payload: Record<string, unknown>): string {
   return `${header}.${body}.${sig}`
 }
 
-function parseInvoiceText(text: string) {
-  const lines = text.split('\n').map((l: string) => l.trim()).filter(Boolean)
-  const result = { invoiceNumber: '', date: '', clinic: '', doctor: '', totalAmount: 0, items: [] as {description: string; amount: number}[], rawLines: lines }
-  const invMatch = text.match(/(?:invoice|inv|receipt)[^\d]*[#:]?\s*([A-Z0-9\-\/]+)/i)
-  if (invMatch) result.invoiceNumber = invMatch[1]
-  const dateMatch = text.match(/(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4}|\d{4}[\/\-\.]\d{1,2}[\/\-\.]\d{1,2})/i)
-  if (dateMatch) result.date = dateMatch[1]
-  const clinicMatch = text.match(/(?:clinic|hospital|medical|health|center)[^\n]*/i)
-  if (clinicMatch) result.clinic = clinicMatch[0].trim()
-  const amountMatches = text.matchAll(/([A-Za-z\s]{3,})\s+[\$]?\s*(\d+(?:[,\.]\d{2})?)/g)
-  for (const m of amountMatches) {
-    const desc = m[1].trim(); const amount = parseFloat(m[2].replace(',', '.'))
-    if (amount > 0 && !desc.toLowerCase().includes('total')) result.items.push({ description: desc, amount })
-  }
-  const totalMatch = text.match(/total[^\d]*[\$]?\s*(\d+(?:[,\.]\d{2})?)/i)
-  if (totalMatch) result.totalAmount = parseFloat(totalMatch[1].replace(',', '.'))
-  else if (result.items.length > 0) result.totalAmount = result.items.reduce((s, i) => s + i.amount, 0)
-  return result
-}
+// parseInvoiceText removed — Gemini handles invoice parsing directly
 
 // ======================= HEALTH =======================
 
@@ -226,68 +208,209 @@ app.post('/api/assessor/claims/:claimId/reject', async (c) => {
   return c.json({ success: true, claim })
 })
 
-// ======================= AI =======================
+// ======================= AI (Gemini 2.0 Flash) =======================
 
+const GEMINI_MODEL = 'gemini-2.5-flash'
+const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models'
+
+// ── OCR: send invoice image to Gemini, get structured JSON back ──────────────
 app.post('/api/ai/ocr', async (c) => {
   const { imageBase64, apiKey } = await c.req.json()
   if (!apiKey) return c.json({ error: 'Google AI API key is required' }, 400)
   if (!imageBase64) return c.json({ error: 'Image data is required' }, 400)
 
   try {
-    const visionUrl = `https://vision.googleapis.com/v1/images:annotate?key=${apiKey}`
-    const base64Data = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64
-    const response = await fetch(visionUrl, {
+    // Split data-url if present
+    let mimeType = 'image/jpeg'
+    let base64Data = imageBase64
+    if (imageBase64.startsWith('data:')) {
+      const [header, data] = imageBase64.split(',')
+      base64Data = data
+      const mimeMatch = header.match(/data:([^;]+)/)
+      if (mimeMatch) mimeType = mimeMatch[1]
+    }
+
+    const prompt = `You are an invoice OCR assistant. Analyze this invoice image and extract all data.
+Return ONLY a valid JSON object (no markdown, no code fences) with this exact schema:
+{
+  "invoiceNumber": "string or empty",
+  "date": "YYYY-MM-DD or original date string or empty",
+  "clinic": "clinic/hospital name or empty",
+  "doctor": "doctor name or empty",
+  "patientName": "patient name or empty",
+  "totalAmount": number (0 if not found),
+  "currency": "USD or detected currency",
+  "items": [
+    { "description": "item name", "quantity": 1, "unitPrice": number, "amount": number }
+  ],
+  "rawText": "full extracted text from the invoice"
+}
+Be thorough — extract every line item, fee, and charge visible on the invoice.`
+
+    const geminiUrl = `${GEMINI_BASE}/${GEMINI_MODEL}:generateContent?key=${apiKey}`
+    const response = await fetch(geminiUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        requests: [{ image: { content: base64Data }, features: [{ type: 'TEXT_DETECTION', maxResults: 1 }, { type: 'DOCUMENT_TEXT_DETECTION', maxResults: 1 }] }]
+        contents: [{
+          parts: [
+            { text: prompt },
+            { inline_data: { mime_type: mimeType, data: base64Data } },
+          ]
+        }],
+        generationConfig: {
+          temperature: 0.1,
+          topP: 0.95,
+          maxOutputTokens: 2048,
+        },
       }),
     })
+
     if (!response.ok) {
       const errText = await response.text()
-      return c.json({ error: `Vision API error: ${response.status}`, details: errText }, 500)
+      let errMsg = `Gemini API error: ${response.status}`
+      try {
+        const errJson = JSON.parse(errText)
+        errMsg = errJson?.error?.message || errMsg
+      } catch {}
+      return c.json({ error: errMsg, details: errText }, 500)
     }
-    const data = await response.json() as { responses: Array<{ fullTextAnnotation?: { text: string }; textAnnotations?: Array<{ description: string }>; error?: { message: string } }> }
-    if (data.responses?.[0]?.error) return c.json({ error: data.responses[0].error!.message }, 500)
-    const fullText = data.responses?.[0]?.fullTextAnnotation?.text || data.responses?.[0]?.textAnnotations?.[0]?.description || ''
-    const parsed = parseInvoiceText(fullText)
-    return c.json({ success: true, rawText: fullText, parsed })
+
+    const data = await response.json() as {
+      candidates?: Array<{ content: { parts: Array<{ text: string }> } }>
+      error?: { message: string }
+    }
+
+    if (data.error) return c.json({ error: data.error.message }, 500)
+
+    const rawOutput = data.candidates?.[0]?.content?.parts?.[0]?.text || ''
+
+    // Strip markdown code fences if Gemini wraps output
+    const jsonStr = rawOutput
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim()
+
+    let parsed: Record<string, unknown>
+    try {
+      parsed = JSON.parse(jsonStr)
+    } catch {
+      // Fallback: try to extract JSON object from response
+      const jsonMatch = rawOutput.match(/\{[\s\S]*\}/)
+      if (jsonMatch) {
+        try {
+          parsed = JSON.parse(jsonMatch[0])
+        } catch {
+          return c.json({ error: 'Failed to parse Gemini response as JSON', details: rawOutput }, 500)
+        }
+      } else {
+        return c.json({ error: 'Gemini returned no parseable JSON', details: rawOutput }, 500)
+      }
+    }
+
+    // Normalise items array — ensure amount field exists
+    const items = (parsed.items as Array<Record<string, unknown>> || []).map(item => ({
+      description: String(item.description || item.name || ''),
+      quantity: Number(item.quantity ?? 1),
+      unitPrice: Number(item.unitPrice ?? item.unit_price ?? item.amount ?? 0),
+      amount: Number(item.amount ?? item.total ?? 0),
+    })).filter(i => i.description)
+
+    // Re-derive total if missing
+    let totalAmount = Number(parsed.totalAmount ?? parsed.total ?? 0)
+    if (!totalAmount && items.length > 0) {
+      totalAmount = items.reduce((s, i) => s + i.amount, 0)
+    }
+
+    const result = {
+      invoiceNumber: String(parsed.invoiceNumber || ''),
+      date: String(parsed.date || ''),
+      clinic: String(parsed.clinic || ''),
+      doctor: String(parsed.doctor || ''),
+      patientName: String(parsed.patientName || ''),
+      totalAmount,
+      currency: String(parsed.currency || 'USD'),
+      items,
+      rawText: String(parsed.rawText || rawOutput),
+      rawLines: String(parsed.rawText || '').split('\n').filter(Boolean),
+    }
+
+    return c.json({ success: true, rawText: result.rawText, parsed: result })
   } catch (err) {
-    return c.json({ error: 'Failed to call Vision API', details: String(err) }, 500)
+    return c.json({ error: 'Failed to call Gemini API', details: String(err) }, 500)
   }
 })
 
+// ── Speech-to-Text: send audio to Gemini, get transcript back ───────────────
 app.post('/api/ai/speech-to-text', async (c) => {
   const { audioBase64, mimeType, apiKey } = await c.req.json()
   if (!apiKey) return c.json({ error: 'Google AI API key is required' }, 400)
   if (!audioBase64) return c.json({ error: 'Audio data is required' }, 400)
 
   try {
-    const speechUrl = `https://speech.googleapis.com/v1/speech:recognize?key=${apiKey}`
-    const base64Data = audioBase64.includes(',') ? audioBase64.split(',')[1] : audioBase64
-    let encoding = 'WEBM_OPUS', sampleRate = 48000
-    if (mimeType?.includes('ogg')) { encoding = 'OGG_OPUS' }
-    else if (mimeType?.includes('mp4') || mimeType?.includes('mp3') || mimeType?.includes('mpeg')) { encoding = 'MP3'; sampleRate = 44100 }
-    else if (mimeType?.includes('wav')) { encoding = 'LINEAR16'; sampleRate = 44100 }
+    let base64Data = audioBase64
+    let audioMime = mimeType || 'audio/webm'
 
-    const response = await fetch(speechUrl, {
+    if (audioBase64.startsWith('data:')) {
+      const [header, data] = audioBase64.split(',')
+      base64Data = data
+      const mimeMatch = header.match(/data:([^;]+)/)
+      if (mimeMatch) audioMime = mimeMatch[1]
+    }
+
+    // Gemini supports: audio/wav, audio/mp3, audio/aiff, audio/aac, audio/ogg, audio/flac, audio/webm
+    // Normalise mime
+    if (audioMime.includes('webm')) audioMime = 'audio/webm'
+    else if (audioMime.includes('ogg')) audioMime = 'audio/ogg'
+    else if (audioMime.includes('mp4')) audioMime = 'audio/mp4'
+    else if (audioMime.includes('mpeg') || audioMime.includes('mp3')) audioMime = 'audio/mp3'
+    else if (audioMime.includes('wav')) audioMime = 'audio/wav'
+    else audioMime = 'audio/webm'
+
+    const prompt = `Please transcribe this audio recording accurately. 
+The speaker is explaining why an insurance claim was rejected and providing their counter-argument.
+Return ONLY the transcribed text, with proper punctuation and paragraphs. Do not add any commentary.`
+
+    const geminiUrl = `${GEMINI_BASE}/${GEMINI_MODEL}:generateContent?key=${apiKey}`
+    const response = await fetch(geminiUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        config: { encoding, sampleRateHertz: sampleRate, languageCode: 'en-US', alternativeLanguageCodes: ['vi-VN'], enableAutomaticPunctuation: true },
-        audio: { content: base64Data },
+        contents: [{
+          parts: [
+            { text: prompt },
+            { inline_data: { mime_type: audioMime, data: base64Data } },
+          ]
+        }],
+        generationConfig: {
+          temperature: 0.0,
+          maxOutputTokens: 1024,
+        },
       }),
     })
+
     if (!response.ok) {
       const errText = await response.text()
-      return c.json({ error: `Speech API error: ${response.status}`, details: errText }, 500)
+      let errMsg = `Gemini API error: ${response.status}`
+      try {
+        const errJson = JSON.parse(errText)
+        errMsg = errJson?.error?.message || errMsg
+      } catch {}
+      return c.json({ error: errMsg, details: errText }, 500)
     }
-    const data = await response.json() as { results?: Array<{ alternatives: Array<{ transcript: string }> }>; error?: { message: string } }
+
+    const data = await response.json() as {
+      candidates?: Array<{ content: { parts: Array<{ text: string }> } }>
+      error?: { message: string }
+    }
+
     if (data.error) return c.json({ error: data.error.message }, 500)
-    const transcript = data.results?.map(r => r.alternatives[0]?.transcript).filter(Boolean).join(' ') || ''
+
+    const transcript = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || ''
     return c.json({ success: true, transcript })
   } catch (err) {
-    return c.json({ error: 'Failed to call Speech API', details: String(err) }, 500)
+    return c.json({ error: 'Failed to call Gemini API', details: String(err) }, 500)
   }
 })
 
